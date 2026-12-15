@@ -1,0 +1,18 @@
+{
+  "name": "asked-once",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agents ask. The right person answers once. Every agent remembers. A Forge app for Jira, Rovo and MCP.",
+  "scripts": {
+    "test": "node --test --experimental-test-module-mocks --no-warnings test/lib.test.mjs test/decisions.test.mjs test/service.test.mjs",
+    "typecheck:ui": "node scripts/typecheck-ui.cjs"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/kvs": "^2.1.4",
+    "@forge/react": "^12.6.1",
+    "@forge/resolver": "^2.0.2",
+    "react": "^18.3.1"
+  }
+}

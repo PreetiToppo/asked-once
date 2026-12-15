@@ -1,0 +1,415 @@
+modules:
+  # ---------------------------------------------------------------------------
+  # Tools: one set of actions, exposed to the Asked Once agent, to any Rovo
+  # Studio agent (rovo:mcp), and to external MCP clients (Claude Code, Cursor,
+  # Codex) at https://mcp.atlassian.com/forge/<appId>.
+  # ---------------------------------------------------------------------------
+  action:
+    - key: search-answers
+      name: Search team answers
+      function: search-answers-fn
+      actionVerb: GET
+      description: >
+        Search the team's answer memory for questions that people already
+        answered about work in a Jira project. Call this before ask-human.
+        Returns prior answers with who answered, when, and a similarity score.
+      inputs:
+        query:
+          title: What you need to know
+          type: string
+          required: true
+          description: A short description of the missing information, e.g. "rounding for
+            partial refunds in JPY".
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: The Jira work item you are working on, e.g. PAY-142. Used to pick
+            the project.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: The Jira project key, if no work item key is given.
+    - key: ask-human
+      name: Ask the person who knows
+      function: ask-human-fn
+      actionVerb: CREATE
+      description: >
+        Ask one specific question about a Jira work item when a requirement or
+        decision is missing. Reuses a prior team answer if one exists, otherwise
+        notifies the person most likely to know. Returns a questionId.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The Jira work item the question is about, e.g. PAY-142.
+        question:
+          title: Question
+          type: string
+          required: true
+          description: One specific, answerable question that includes the concrete case.
+        options:
+          title: Options
+          type: string
+          required: false
+          description: 2 to 4 concrete choices separated by "|", e.g. "Round half up |
+            Always round down".
+        recommendedDefault:
+          title: Default if unanswered
+          type: string
+          required: false
+          description: The safest reversible choice you will use if nobody answers in time.
+        alreadyChecked:
+          title: Already checked
+          type: string
+          required: false
+          description: What you already looked at (pages, code, comments) so the person
+            does not repeat it.
+        askedBy:
+          title: Agent name
+          type: string
+          required: false
+          description: Your name as an agent, e.g. "Claude Code", "Rovo Dev", "Cursor".
+        blocking:
+          title: Blocking
+          type: boolean
+          required: false
+          description: True if you cannot continue any work without the answer.
+        forceNew:
+          title: Ask even if answered before
+          type: boolean
+          required: false
+          description: Set true only when a previous answer returned by this tool does not
+            apply to this work item.
+    - key: check-answers
+      name: Check answers
+      function: check-answers-fn
+      actionVerb: GET
+      description: >
+        Get the status and answers of questions asked on a Jira work item, or of
+        one question by id. Call before finishing work to apply answers that
+        arrived while you were working.
+      inputs:
+        questionId:
+          title: Question id
+          type: string
+          required: false
+          description: A question id returned by ask-human, e.g. Q-7K3MX.
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: Return all questions on this work item, e.g. PAY-142.
+    - key: record-assumption
+      name: Record an assumption
+      function: record-assumption-fn
+      actionVerb: CREATE
+      description: >
+        Record an assumption you made without an answer, so reviewers see it on
+        the Jira work item before merging. Use with a questionId when a question
+        timed out, or with only an issueKey for a decision you made without
+        asking.
+      inputs:
+        assumption:
+          title: Assumption
+          type: string
+          required: true
+          description: One sentence describing what you assumed and did.
+        questionId:
+          title: Question id
+          type: string
+          required: false
+          description: The unanswered question this assumption replaces, if any.
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: The work item, required when there is no questionId.
+        askedBy:
+          title: Agent name
+          type: string
+          required: false
+          description: Your name as an agent.
+    - key: suggest-answerer
+      name: Suggest who knows
+      function: suggest-answerer-fn
+      actionVerb: GET
+      description: >
+        Explain who on the team is most likely to know about a topic on a Jira
+        work item, with the evidence (owns the linked Confluence spec, leads the
+        component, reported the work, answered similar questions).
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The Jira work item, e.g. PAY-142.
+        topic:
+          title: Topic
+          type: string
+          required: true
+          description: What the question is about, e.g. "refund rounding rules".
+    - key: answer-question
+      name: Answer a question
+      function: answer-question-fn
+      actionVerb: UPDATE
+      description: >
+        Save the signed-in person's answer to a question routed by Asked Once.
+        Accepts an option letter such as "B" or free text. Only use an answer
+        the person gave in this conversation.
+      inputs:
+        questionId:
+          title: Question id
+          type: string
+          required: true
+          description: The question id, e.g. Q-7K3MX.
+        answer:
+          title: Answer
+          type: string
+          required: true
+          description: The person's answer, or an option letter.
+    - key: my-open-questions
+      name: Questions waiting on me
+      function: my-open-questions-fn
+      actionVerb: GET
+      description: List the questions from agents and teammates that are currently
+        waiting on the signed-in person.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Only show questions from this Jira project.
+    - key: withdraw-question
+      name: Withdraw a question
+      function: withdraw-question-fn
+      actionVerb: UPDATE
+      description: Withdraw an open question that is no longer needed, for example
+        because the agent found the answer itself.
+      inputs:
+        questionId:
+          title: Question id
+          type: string
+          required: true
+          description: The question id to withdraw.
+        reason:
+          title: Reason
+          type: string
+          required: false
+          description: Why the question is no longer needed.
+
+  rovo:mcp:
+    - key: askedonce-mcp
+      name: Asked Once
+      # answer-question and withdraw-question are deliberately NOT exposed to external agents:
+      # answering is a human decision, made in Jira (panel, comment) or in Rovo chat.
+      tools:
+        - search-answers
+        - ask-human
+        - check-answers
+        - record-assumption
+        - suggest-answerer
+        - my-open-questions
+
+  rovo:skill:
+    - key: ask-before-guessing
+      source:
+        dir: skills/ask-before-guessing
+      dependencies:
+        tools:
+          - search-answers
+          - ask-human
+          - check-answers
+          - record-assumption
+          - suggest-answerer
+
+  rovo:agent:
+    - key: askedonce-agent
+      name: Asked Once
+      description: >
+        Routes questions from AI agents and teammates to the one person who
+        knows, remembers every answer, and keeps assumptions visible to
+        reviewers.
+      icon: resource:icons;asked-once.svg
+      prompt: resource:agent-prompts;agent-prompt.md
+      conversationStarters:
+        - What questions are waiting on me?
+        - Has anyone already answered how refunds are rounded?
+        - Who should I ask about the API contract on this work item?
+        - Which questions and assumptions are open on this work item?
+      actions:
+        - my-open-questions
+        - answer-question
+        - search-answers
+        - suggest-answerer
+        - check-answers
+        - ask-human
+        - record-assumption
+        - withdraw-question
+      skills:
+        - ask-before-guessing
+
+  # ---------------------------------------------------------------------------
+  # Jira UI
+  # ---------------------------------------------------------------------------
+  jira:issuePanel:
+    - key: askedonce-issue-panel
+      resource: issue-panel
+      resolver:
+        function: resolver
+      render: native
+      title: Asked Once
+      icon: resource:icons;asked-once.svg
+
+  jira:globalPage:
+    - key: askedonce-inbox
+      resource: inbox
+      resolver:
+        function: resolver
+      render: native
+      title: Asked Once - waiting on you
+
+  jira:projectPage:
+    - key: askedonce-project
+      resource: project-page
+      resolver:
+        function: resolver
+      render: native
+      title: Asked Once
+
+  # Lets teams filter boards and JQL: askedOnceOpen > 0 ("waiting on a human"), askedOnceAssumed > 0.
+  jira:entityProperty:
+    - key: askedonce-issue-property
+      entityType: issue
+      propertyKey: askedonce
+      values:
+        - path: open
+          type: number
+          searchAlias: askedOnceOpen
+        - path: assumed
+          type: number
+          searchAlias: askedOnceAssumed
+        - path: answered
+          type: number
+          searchAlias: askedOnceAnswered
+        - path: openBlocking
+          type: number
+          searchAlias: askedOnceBlocking
+        - path: unreviewed
+          type: number
+          searchAlias: askedOnceUnreviewed
+        - path: stale
+          type: number
+          searchAlias: askedOnceStale
+
+  # Workflow gate: admins add it to a transition (e.g. "Done") in company-managed workflows.
+  jira:workflowValidator:
+    - key: askedonce-gate
+      name: Asked Once - no open questions or unreviewed assumptions
+      description: >
+        Blocks the transition while an AI agent's blocking question is still waiting for a human answer,
+        or an assumption an agent made has not been reviewed.
+      function: validate-transition-fn
+
+  # ---------------------------------------------------------------------------
+  # Background work
+  # ---------------------------------------------------------------------------
+  trigger:
+    - key: askedonce-comment-answers
+      function: on-comment-fn
+      events:
+        - avi:jira:commented:issue
+    - key: askedonce-spec-changed
+      function: on-page-updated-fn
+      events:
+        - avi:confluence:updated:page
+
+  scheduledTrigger:
+    - key: askedonce-sweeper
+      function: sweeper-fn
+      interval: hour
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: search-answers-fn
+      handler: index.searchAnswers
+    - key: ask-human-fn
+      handler: index.askHuman
+    - key: check-answers-fn
+      handler: index.checkAnswers
+    - key: record-assumption-fn
+      handler: index.recordAssumption
+    - key: suggest-answerer-fn
+      handler: index.suggestAnswerer
+    - key: answer-question-fn
+      handler: index.answerQuestion
+    - key: my-open-questions-fn
+      handler: index.myOpenQuestions
+    - key: withdraw-question-fn
+      handler: index.withdrawQuestion
+    - key: on-comment-fn
+      handler: index.onComment
+    - key: sweeper-fn
+      handler: index.sweeper
+    - key: validate-transition-fn
+      handler: index.validateTransition
+    - key: on-page-updated-fn
+      handler: index.onPageUpdated
+
+resources:
+  - key: issue-panel
+    path: src/frontend/issue-panel.jsx
+  - key: inbox
+    path: src/frontend/inbox.jsx
+  - key: project-page
+    path: src/frontend/project-page.jsx
+  - key: icons
+    path: static/icons
+  - key: agent-prompts
+    path: prompts
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - storage:app
+    # Teamwork Graph (read-only, per object type)
+    - read:graph:issue:jira
+    - read:graph:project:jira
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:goal:atlassian
+    - read:graph:page:confluence
+    # Confluence page owner/author as a direct fallback to the graph
+    - read:page:confluence
+    # Page-updated events, to flag answers given before a spec changed
+    - read:confluence-content.summary
+    # "Publish decisions": writes the Decisions section into a spec page, as the signed-in user
+    - write:page:confluence
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  rovo:
+    tag: askonce
+    description: Agents ask about Jira work; the right person answers once; every agent reuses it.
+    keywords:
+      - ask-human
+      - answer-memory
+      - routing
+      - assumptions
+  # One installation (and one storage) shared by Jira and Confluence. Without this, Jira and
+  # Confluence get separate installations with separate storage, and MCP calls routed to the
+  # Confluence installation cannot see questions stored by the Jira one.
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  id: ari:cloud:ecosystem::app/3adeb683-100e-4c1d-a9c2-497f306253bc

@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "asked-once": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/forge/3adeb683-100e-4c1d-a9c2-497f306253bc"
+    }
+  }
+}
