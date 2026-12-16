@@ -14,4 +14,4 @@ Asked Once is a Forge app for Jira and Confluence, made by Preeti Toppo.
 
 **How long:** while the app is installed. When it's uninstalled, Atlassian removes the app's stored data under its Forge retention rules. Comments and page sections already written to Jira and Confluence stay until someone deletes them.
 
-**Contact:** [your email address]
+**Contact:** toppopreeti191@gmail.com

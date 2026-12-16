@@ -11,4 +11,4 @@ Asked Once is a free Forge app for Jira and Confluence, made by Preeti Toppo as 
 
 How the app handles data is described in the Privacy Policy.
 
-Contact: [your email address]
+Contact: toppopreeti191@gmail.com
