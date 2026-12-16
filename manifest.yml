@@ -390,6 +390,8 @@ permissions:
     - read:confluence-content.summary
     # "Publish decisions": writes the Decisions section into a spec page, as the signed-in user
     - write:page:confluence
+    # "Load demo data": finds a space to create the demo spec page in (read-only)
+    - read:space:confluence
 
 app:
   runtime:

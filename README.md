@@ -6,6 +6,29 @@ Agents ask. The right person answers once. Every agent remembers.
 - **Demo video:** [YouTube](https://youtu.be/ss4iWTAyd-w)
 - Built for Codegeist 2026, category Apps for Software Teams.
 
+![The loop: what happens when an agent hits a gap in the spec](docs/images/flow.png)
+
+## Try it in two minutes
+
+You need a site with Jira and Confluence, and you need to be a project admin.
+
+1. Install Asked Once from the installation link above. Accept the permissions and connect Confluence.
+2. Open any Jira software project and its **Asked Once** tab (in the row of tabs, or under **More**).
+3. Click **Load demo data**. Optionally type the key of a Confluence space first; otherwise the first space you
+   can write to is used. In about half a minute you get:
+   - a spec page, "PRD: Partial refunds for split shipments", owned by you
+   - three work items that link to it
+   - a question that's already answered, so it's in the team's memory
+   - a question nobody answered, recorded as an unreviewed ⚠ assumption
+   - a question that's waiting on you, picked because you own the spec and reported the work item
+4. Follow the checklist the page shows: answer the waiting question, ask the remembered one again on another
+   work item (it's answered from memory), review the assumption, edit the spec page to see answers flagged,
+   and publish the decisions back into the page.
+
+The demo questions are asked by a "Demo coding agent", so routing can pick you even on a site with one person.
+To try the workflow gate, add the "Asked Once" validator to the project's Done transition first. To try it from
+an external agent, see [Using it from an agent](#using-it-from-an-agent).
+
 ## Why I built this
 
 More and more Jira work gets handed to AI coding agents. The trouble is that specs are never complete, and
@@ -46,57 +69,32 @@ There's more around that core loop:
 The app makes no LLM calls of its own. The agent that calls it already has a model; Asked Once supplies the
 memory, the routing and the evidence. Everything runs on Forge with Forge storage, and nothing leaves Atlassian.
 
+| The question goes to the person who knows, with the reasons | Done waits while a decision is open |
+|---|---|
+| ![Question routed to the spec owner, with reasons](docs/images/routed-with-reasons.png) | ![Transition to Done blocked by Asked Once](docs/images/done-is-blocked.png) |
+
+![An unanswered question recorded as an assumption](docs/images/assumption.png)
+
+## How it's different
+
+Several apps record decisions, and some let agents post questions on a work item. Asked Once is about what
+happens after the question is asked:
+
+- **It goes to one person who knows, with the reason shown**, not to everyone watching the work item. People
+  who can't open the work item are never asked.
+- **The answer is reused.** The next agent with the same question, on any work item in the project, gets the
+  answer without interrupting anyone.
+- **Silence has a result.** An unanswered question moves to the next person, then becomes a visible assumption
+  that blocks Done until someone reviews it.
+- **Answers expire** when the spec they were based on changes.
+
 ## Architecture
 
 Everything runs inside Forge. There's no outside server, no database of my own and no LLM call. Agents and
 people come in through different doors, but they all end up in the same service layer, and all state lives in
 Forge storage.
 
-```mermaid
-flowchart LR
-    subgraph Agents
-        EXT["External agents<br/>(Copilot, Claude Code, Cursor)"]
-        ROVO["Rovo agents"]
-    end
-    subgraph People["People, in Jira and Confluence"]
-        PANEL["Work item panel"]
-        INBOX["Inbox page"]
-        PROJ["Project page"]
-        CMT["Jira comments"]
-        PAGE["Confluence page edits"]
-        DONE["Move to Done"]
-    end
-
-    EXT -->|"Atlassian MCP server"| ACT
-    ROVO --> ACT
-    PANEL --> RES
-    INBOX --> RES
-    PROJ --> RES
-    CMT -->|"comment trigger"| TRG
-    PAGE -->|"page-updated trigger"| TRG
-    DONE -->|"workflow validator"| TRG
-    CRON["Hourly sweeper"] --> TRG
-
-    subgraph Forge["Asked Once on Forge"]
-        ACT["actions.js<br/>6 MCP tools, 8 Rovo actions"]
-        RES["resolvers.js<br/>UI backend"]
-        TRG["triggers.js"]
-        SVC["service.js<br/>ask, answer, reuse, escalate,<br/>assume, gate, publish"]
-        LIB["lib/<br/>similarity, classify, router, signals"]
-        KVS[("Forge KVS<br/>questions + indexes")]
-        ACT --> SVC
-        RES --> SVC
-        TRG --> SVC
-        SVC --> LIB
-        SVC --> KVS
-    end
-
-    LIB -->|"read as the user"| TWG["Teamwork Graph"]
-    LIB --> JIRA["Jira REST"]
-    LIB --> CONF["Confluence REST"]
-    SVC -->|"@mention comments,<br/>JQL issue property"| JIRA
-    SVC -->|"Decisions section"| CONF
-```
+![How Asked Once is built](docs/images/architecture.png)
 
 **Layers**
 
@@ -140,19 +138,7 @@ sequenceDiagram
 
 **A question's life**
 
-```mermaid
-stateDiagram-v2
-    [*] --> open: ask-human
-    open --> open: no answer after escalateAfterHours,<br/>passed to the next person
-    open --> answered: someone answers
-    open --> assumed: no answer after answerWithinHours,<br/>default recorded
-    open --> withdrawn: asker withdraws
-    assumed --> reviewed: "Assumption is OK" or a real answer
-    answered --> stale: linked spec page edited
-    stale --> answered: owner clicks "Still correct"
-    answered --> [*]
-    reviewed --> [*]
-```
+![A question's life](docs/images/lifecycle.png)
 
 Open questions and unreviewed assumptions block the Done transition. Stale answers aren't reused until someone
 re-confirms them. The defaults are 4 hours before passing a question on and 24 hours before recording the
@@ -189,6 +175,9 @@ work.
 - `jira:workflowValidator`, `jira:entityProperty`
 - `trigger` (Jira comments, Confluence page edits), `scheduledTrigger` (hourly escalation)
 
+"Load demo data" lives on the project page. It's for project admins only, and it creates its work items and
+spec page as the signed-in user, so it can only write where that person already can.
+
 Six of the eight actions are exposed over MCP. Answering and withdrawing are left out on purpose, because those
 are human decisions and should be made in Jira.
 
@@ -219,12 +208,12 @@ forge register        # first time only, sets the app id
 forge deploy
 forge install         # one install on Jira; Confluence is connected to the same install
 
-npm test              # unit and integration tests
+npm test              # 40 unit and integration tests, no Atlassian account needed
 ```
 
-To use it from an external agent:
+## Using it from an agent
 
-1. In Atlassian Administration, open Connected apps → Asked Once and turn on the tools.
+1. In Atlassian Administration, open your site's Connected apps page, select Asked Once and turn on its tools.
 2. Add the MCP server `https://mcp.atlassian.com/forge/3adeb683-100e-4c1d-a9c2-497f306253bc` to your client.
    - VS Code with GitHub Copilot: see [`examples/demo-payments/.vscode/mcp.json`](examples/demo-payments/.vscode/mcp.json).
      This is the setup used in the demo video.
@@ -232,13 +221,17 @@ To use it from an external agent:
 3. Sign in when the client asks, and pick your site.
 4. Copy `skills/ask-before-guessing` into your agent's skills folder (for Copilot, `.github/skills/`).
 
-## Trying it out
+5. Try a prompt like: "For Jira work item KEY-1, call search-answers for 'refund rounding', then use ask-human
+   to ask one question with options and a recommendedDefault. Tell me the question id." After answering in Jira,
+   ask the agent to run check-answers.
 
-1. Install it from the installation link and accept the permissions (the Teamwork Graph ones are read-only).
-2. Open a work item that links to a Confluence page, open the Asked Once panel and ask a question. You'll see
-   who it picked and why, and a comment mentioning them.
-3. As that person, click an answer, or reply `Q-XXXXX: B` in a comment.
-4. Ask the same thing on another work item in the same project. It gets answered from memory.
-5. In Rovo chat, pick the Asked Once agent and ask "What questions are waiting on me?"
-6. The project's Asked Once tab has the insights, settings and "Add decisions to page".
-7. For the workflow gate, add the "Asked Once" validator to your Done transition.
+## Trying it without the demo data
+
+1. Open a work item whose description links to a Confluence page, open **Apps → Asked Once** and ask a question.
+   You'll see who it picked and why, and a comment mentioning them. Asked Once never sends a question back to
+   the person who asked it, so on a one-person site it's posted as "unrouted" and anyone can answer it.
+2. As the person it was sent to, click an answer, or reply `Q-XXXXX: B` in a comment.
+3. Ask the same thing on another work item in the same project. It gets answered from memory.
+4. In Rovo chat, pick the Asked Once agent and ask "What questions are waiting on me?"
+5. In the project's Asked Once tab (in the row of tabs, or under **More**) you'll find the insights, the settings (set both timers to 1 hour to see
+   escalation and assumptions within the hour) and "Add decisions to page".

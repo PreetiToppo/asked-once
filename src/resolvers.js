@@ -155,6 +155,7 @@ resolver.define(
       stats: service.computeStats(questions),
       settings: await store.getSettings(projectKey),
       canConfigure: await canAdministerProject(projectKey),
+      demo: await service.getDemo(projectKey),
       recent: questions
         .slice(-15)
         .reverse()
@@ -172,6 +173,18 @@ resolver.define(
 resolver.define(
   'publishDecisions',
   wrap(async (req) => service.publishDecisions({ pageId: req.payload.pageId, by: await me(req) }))
+);
+
+// Demo data for judges and trials: project admins only, because it creates work items and a page.
+resolver.define(
+  'runDemoStep',
+  wrap(async (req) => {
+    const projectKey = projectKeyFrom(req);
+    if (!(await canAdministerProject(projectKey))) throw new service.UserError('Only project admins can load demo data.');
+    const spaceKey = String(req.payload.spaceKey || '').trim();
+    if (spaceKey && !/^[A-Za-z0-9~_-]{1,255}$/.test(spaceKey)) throw new service.UserError('That is not a valid Confluence space key.');
+    return service.runDemoStep({ projectKey, step: req.payload.step, spaceKey: spaceKey || null, by: await me(req), cloudId: req.context.cloudId });
+  })
 );
 
 resolver.define(

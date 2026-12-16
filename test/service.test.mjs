@@ -69,9 +69,30 @@ function json(status, body) {
   return { ok: status >= 200 && status < 300, status, json: async () => body, text: async () => (body === undefined ? '' : JSON.stringify(body)) };
 }
 
+let issueSeq = 0;
+const createdIssueBodies = [];
+
 function jiraHandler(path, opts = {}) {
   const p = decodeURIComponent(path);
   let m;
+  if ((m = p.match(/^\/rest\/api\/3\/issue\/createmeta\/([A-Z]+)\/issuetypes/))) {
+    return json(200, { issueTypes: [{ id: '1', name: 'Epic' }, { id: '2', name: 'Task' }, { id: '3', name: 'Sub-task', subtask: true }] });
+  }
+  if (p === '/rest/api/3/issue' && opts.method === 'POST') {
+    const { fields } = JSON.parse(opts.body);
+    createdIssueBodies.push(fields);
+    // Like a project without Labels on its create screen.
+    if (fields.labels) return json(400, { errors: { labels: 'Field cannot be set.' } });
+    const key = `${fields.project.key}-${++issueSeq}`;
+    issues[key] = {
+      id: String(20000 + issueSeq), key,
+      fields: {
+        summary: fields.summary, description: fields.description, reporter: users.me, assignee: null,
+        components: [], issuelinks: [], project: { id: '200', key: fields.project.key, name: 'Demo' }
+      }
+    };
+    return json(201, { id: issues[key].id, key });
+  }
   if ((m = p.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)\/comment$/)) && opts.method === 'POST') {
     const sent = JSON.parse(opts.body);
     comments.push({ issueKey: m[1], body: sent.body, properties: sent.properties });
@@ -130,6 +151,16 @@ const pages = {
 const pageWrites = [];
 
 function confluenceHandler(path, opts = {}) {
+  if (path.startsWith('/wiki/api/v2/spaces?')) {
+    return json(200, { results: [{ id: '5', key: 'LOCKED', name: 'Read only' }, { id: '6', key: 'PAY', name: 'Payments' }] });
+  }
+  if (path === '/wiki/api/v2/pages' && opts.method === 'POST') {
+    const sent = JSON.parse(opts.body);
+    if (sent.spaceId === '5') return json(403, { message: 'no create permission' });
+    const id = String(200000 + Object.keys(pages).length);
+    pages[id] = { id, title: sent.title, status: 'current', ownerId: 'me', authorId: 'me', version: { number: 1, authorId: 'me' }, storage: sent.body.value };
+    return json(200, { id, title: sent.title, _links: { base: 'https://acme.atlassian.net/wiki', webui: `/spaces/PAY/pages/${id}/Demo` } });
+  }
   const m = path.match(/^\/wiki\/api\/v2\/pages\/(\d+)(\?body-format=storage)?$/);
   const page = m && pages[m[1]];
   if (!page) return json(404, {});
@@ -630,4 +661,50 @@ test('write-back: decisions flow into the spec, safely and without marking answe
 test('write-back: nothing to publish, or a bad page id, is a clear error', async () => {
   await assert.rejects(() => service.publishDecisions({ pageId: '98304x', by: { accountId: 'me' } }), /not a Confluence page id/);
   await assert.rejects(() => service.previewDecisions({ pageId: '424242' }), /doesn't exist or you can't see it/);
+});
+
+test('demo data: a spec page, three work items, a remembered answer, an assumption and an open question', async () => {
+  const me = { accountId: 'me', displayName: 'Mia Developer' };
+  let view;
+  for (const step of ['setup', 'memory', 'assumption', 'open']) {
+    view = await service.runDemoStep({ projectKey: 'DEMO', step, spaceKey: null, by: me, cloudId: CLOUD });
+  }
+  assert.equal(view.done, true);
+  assert.ok(view.page?.url.includes('/wiki/spaces/PAY/pages/'), 'page created in the first space that allows it');
+  assert.deepEqual(Object.keys(view.issues).sort(), ['api', 'console', 'email']);
+  assert.ok(createdIssueBodies.some((f) => f.labels) && createdIssueBodies.some((f) => !f.labels), 'retries without labels');
+  assert.ok(createdIssueBodies.every((f) => f.issuetype.id === '2'), 'uses Task, not Epic or Sub-task');
+
+  const memory = kv.get(`q:${view.questions.memory.id}`);
+  assert.equal(memory.status, 'answered');
+  assert.equal(memory.answer.text, 'Always round down');
+  assert.equal(memory.answer.verified, true);
+  assert.equal(memory.askedBy.kind, 'agent');
+  assert.equal(memory.askedBy.onBehalfOf, null, 'asked by the demo agent, not by the user');
+
+  const assumed = kv.get(`q:${view.questions.assumption.id}`);
+  assert.equal(assumed.status, 'assumed');
+  assert.equal(assumed.assumption.reason, 'timeout');
+  assert.equal(assumed.assumption.reviewedAt, undefined, 'left unreviewed so it blocks Done');
+
+  const open = kv.get(`q:${view.questions.open.id}`);
+  assert.equal(open.status, 'open');
+  assert.ok(open.routing.chain.some((c) => c.accountId === 'me'), 'the user can be routed to (they reported the item)');
+  assert.ok(open.context.pages.some((p) => p.id === view.page.url.match(/pages\/(\d+)/)[1]), 'linked to the demo spec page');
+  assert.equal((await service.gateDecision(view.issues.api)).result, false, 'the open question blocks Done');
+  assert.equal((await service.gateDecision(view.issues.email)).result, false, 'the unreviewed assumption blocks Done');
+
+  // The same question on another work item is answered from memory.
+  const again = await service.askHuman({
+    issueKey: view.issues.api,
+    question: 'For JPY partial refunds, do we round each line half up or always round down?',
+    callerAccountId: 'me',
+    cloudId: CLOUD
+  });
+  assert.equal(again.status, 'answered_from_memory');
+  assert.equal(again.questionId, view.questions.memory.id);
+
+  // Running a finished step again changes nothing.
+  const repeat = await service.runDemoStep({ projectKey: 'DEMO', step: 'open', spaceKey: null, by: me, cloudId: CLOUD });
+  assert.equal(repeat.questions.open.id, view.questions.open.id);
 });

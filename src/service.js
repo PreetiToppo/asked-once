@@ -15,6 +15,9 @@ import {
   questionComment, answerComment, escalationComment, assumptionComment, restrictedAnswerNotice,
   assumptionReviewedComment, staleAnswersComment
 } from './lib/adf.js';
+import {
+  DEMO_STEPS, DEMO_QUESTIONS, getDemoState, saveDemoState, createSpecPage, pickIssueType, createDemoIssues
+} from './lib/demo.js';
 
 const HOUR = 3600 * 1000;
 const LETTERS = 'ABCDEF';
@@ -946,4 +949,85 @@ export function computeStats(questions) {
     answerers: [...load.values()].sort((a, b) => b.answered - a.answered).slice(0, 8),
     kinds
   };
+}
+
+/** What the project page shows about the demo data (no account ids). */
+export function demoView(state) {
+  if (!state) return null;
+  return {
+    startedAt: state.startedAt,
+    done: !!state.done,
+    page: state.page || null,
+    issues: state.issues || {},
+    questions: state.questions || {},
+    notes: state.notes || []
+  };
+}
+
+export async function getDemo(projectKey) {
+  return demoView(await getDemoState(projectKey));
+}
+
+/**
+ * Loads demo data in four short steps (each fits in one UI call):
+ *   setup       a spec page in Confluence (if one can be created) and three work items linking to it
+ *   memory      a question on one item, answered by the current user: the team's first remembered answer
+ *   assumption  a question nobody answered, turned into an unreviewed assumption
+ *   open        a question waiting on the current user, which blocks Done
+ * The questions are asked by a demo agent, not by the user, so routing picks the user (spec owner and
+ * reporter) and shows why, even on a site with one person.
+ */
+export async function runDemoStep({ projectKey, step, spaceKey, by, cloudId }) {
+  if (!DEMO_STEPS.includes(step)) throw new UserError('Unknown demo step.');
+
+  if (step === 'setup') {
+    const notes = [];
+    let page = null;
+    try {
+      page = await createSpecPage({ projectKey, spaceKey });
+    } catch (e) {
+      console.warn(`Demo spec page skipped: ${e.message}`);
+      notes.push('No Confluence spec page was created, so freshness and publishing can\'t be tried with this demo. Connect Confluence or enter a space key you can write to, then load again.');
+    }
+    const type = await pickIssueType(projectKey);
+    const issues = await createDemoIssues({ projectKey, issueTypeId: type.id, pageUrl: page?.url });
+    const state = { startedAt: nowIso(), by: by.accountId, page, issues, questions: {}, notes, done: false };
+    await saveDemoState(projectKey, state);
+    return demoView(state);
+  }
+
+  const state = await getDemoState(projectKey);
+  if (!state?.issues) throw new UserError('Start the demo from the beginning.');
+  if (state.questions?.[step]) return demoView(state); // step already done
+
+  const d = DEMO_QUESTIONS[step];
+  const issueKey = state.issues[d.item];
+  const asked = await askHuman({
+    issueKey,
+    question: d.question,
+    options: d.options,
+    recommendedDefault: d.recommendedDefault,
+    blocking: true,
+    askedBy: 'Demo coding agent',
+    askedByKind: 'agent',
+    notifyAccountId: null,
+    callerAccountId: null,
+    cloudId,
+    forceNew: true
+  });
+  if (!asked.questionId) throw new UserError(`The demo question on ${issueKey} could not be asked (${asked.status}).`);
+
+  if (step === 'memory') {
+    await answerQuestion({ id: asked.questionId, option: d.answerOption, text: '', by, source: 'panel' });
+  } else if (step === 'assumption') {
+    await recordAssumption({ questionId: asked.questionId, assumption: d.recommendedDefault, reason: 'timeout' });
+  }
+
+  const after = {
+    ...state,
+    questions: { ...state.questions, [step]: { id: asked.questionId, issueKey, routedTo: asked.routedTo?.name || null } },
+    done: step === DEMO_STEPS[DEMO_STEPS.length - 1]
+  };
+  await saveDemoState(projectKey, after);
+  return demoView(after);
 }
